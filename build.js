@@ -205,13 +205,26 @@ function basicMarkdownToHtml(md) {
 }
 
 // ── SHARED PAGE TEMPLATE ──────────────────────────────────────────────────────
+function buildNavHtml(categories, activeTab = 'all') {
+  const btn = (label, tab) => {
+    const active = tab === activeTab;
+    return `<button data-tab="${esc(tab)}" aria-current="${active ? 'page' : 'false'}"${active ? ' class="active"' : ''}>${esc(label)}</button>`;
+  };
+  return [
+    btn('All', 'all'),
+    ...categories.map(cat => btn(cat, cat)),
+    btn('About', 'about')
+  ].join('\n      ');
+}
+
 function pageShell({
   title, description, canonicalPath,
   ogType = 'website', ogImage = DEFAULT_IMG,
   articleSchema = '', breadcrumbSchema = '', collectionSchema = '',
   bodyContent, preRenderedContent = '',
   articleMeta = null,
-  extraHead = ''  // ← NEW: for injecting noindex, custom meta, etc.
+  extraHead = '',  // ← NEW: for injecting noindex, custom meta, etc.
+  navHtml = ''
 }) {
   const canonical = `${SITE_URL}${canonicalPath}`;
 
@@ -256,7 +269,7 @@ function pageShell({
   ${articleMetaHtml}
   <!-- THEME COLOR -->
   <meta name="theme-color" content="#e07838" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#d4641a" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#c25a12" media="(prefers-color-scheme: light)" />
 
   <!-- FEEDS & DISCOVERY -->
   <link rel="alternate" type="application/rss+xml" title="${esc(SITE_NAME)} — Latest Articles" href="/feed.xml" />
@@ -300,11 +313,22 @@ function pageShell({
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=IBM+Plex+Sans:wght@300;400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Source+Serif+4:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Source+Serif+4:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" /></noscript>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js" defer></script>
 
   <!-- INLINED CSS (extracted from index.html) -->
   <style>${INLINE_CSS}</style>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('techpulse-theme');
+        if (t === 'light' || (!t && !window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {}
+    })();
+  </script>
   
   <!-- EXTRA HEAD CONTENT (e.g., noindex for thin pages) -->
   ${extraHead}
@@ -355,7 +379,9 @@ function pageShell({
     </div>
   </div>
   <div class="header-categories">
-    <nav id="nav" aria-label="Main navigation"></nav>
+    <nav id="nav" aria-label="Main navigation">
+      ${navHtml}
+    </nav>
   </div>
 </header>
 
@@ -544,9 +570,10 @@ function buildArticlePrerender(article, allArticles) {
     </article>`;
 }
 
-function buildListPrerender(articles, label, categorySlug = null) {
+function buildListPrerender(articles, label, categorySlug = null, limit = 60) {
+  const shown = limit > 0 ? articles.slice(0, limit) : articles;
   const groups = new Map();
-  for (const a of articles) {
+  for (const a of shown) {
     const key = (() => {
       const d = new Date(a.processed_at);
       if (isNaN(d)) return 'unknown';
@@ -867,7 +894,8 @@ async function build() {
       canonicalPath:    '/',
       breadcrumbSchema: breadcrumbSchema([{ name: SITE_NAME, url: '/' }]),
       collectionSchema: collectionPageSchema('Latest News', '/', articles),
-      preRenderedContent: buildListPrerender(articles, 'Latest News')
+      preRenderedContent: buildListPrerender(articles, 'Latest News'),
+      navHtml:          buildNavHtml(categories, 'all')
     })
   );
 
@@ -879,7 +907,8 @@ async function build() {
       description:      `Learn about TechPulse, the fully automated AI-curated tech news feed summarizing the latest technology stories every 12 hours.`,
       canonicalPath:    '/about',
       breadcrumbSchema: breadcrumbSchema([{ name: SITE_NAME, url: '/' }, { name: 'About' }]),
-      preRenderedContent: ''
+      preRenderedContent: '',
+      navHtml:          buildNavHtml(categories, 'about')
     })
   );
 
@@ -896,7 +925,8 @@ async function build() {
           <h1 style="font-size:28px;font-weight:700;margin:16px 0">Page not found</h1>
           <p style="color:#888;margin-bottom:24px">The article or page you're looking for doesn't exist.</p>
           <a href="/" style="display:inline-block;padding:10px 20px;border:1px solid currentColor;border-radius:8px">← Back to latest news</a>
-        </div>`
+        </div>`,
+      navHtml:          buildNavHtml(categories, '')
     })
   );
 
@@ -918,7 +948,8 @@ async function build() {
           { name: cat, url: catPath }
         ]),
         collectionSchema: collectionPageSchema(cat, catPath, catArticles),
-        preRenderedContent: buildListPrerender(catArticles, cat, catSlug)
+        preRenderedContent: buildListPrerender(catArticles, cat, catSlug),
+        navHtml:          buildNavHtml(categories, cat)
       })
     );
   }
@@ -954,7 +985,8 @@ async function build() {
           newsKeywords: [article.category, article.source].filter(Boolean).join(', '),
           tags:         [article.category, article.source].filter(Boolean)
         },
-        preRenderedContent: buildArticlePrerender(article, articles)
+        preRenderedContent: buildArticlePrerender(article, articles),
+        navHtml:          buildNavHtml(categories, article.category && categories.includes(article.category) ? article.category : 'all')
       })
     );
 
@@ -992,7 +1024,8 @@ async function build() {
         ]),
         // ← CRITICAL: noindex empty results to avoid thin-content penalties
         extraHead:        !results.length ? '<meta name="robots" content="noindex, follow" />' : '',
-        preRenderedContent: buildSearchResultsPrerender(results, query, label)
+        preRenderedContent: buildSearchResultsPrerender(results, query, label),
+        navHtml:          buildNavHtml(categories, '')
       })
     );
   }
