@@ -63,7 +63,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Source+Serif+4:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Source+Serif+4:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Source+Serif+4:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" /></noscript>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js" defer></script>
 
   <style>
@@ -111,7 +112,7 @@
     /* ── Masthead ── */
     header {
       position:fixed; inset:0 0 auto; z-index:100; background:var(--header-bg);
-      backdrop-filter:blur(16px) saturate(160%);
+      -webkit-backdrop-filter:blur(16px) saturate(160%); backdrop-filter:blur(16px) saturate(160%);
       border-top:3px solid var(--accent); border-bottom:1px solid var(--border);
     }
     .header-top { max-width:1200px; margin:0 auto; padding:0 28px; height:62px; display:flex; align-items:center; gap:20px; border-bottom:1px solid var(--border-soft); }
@@ -120,7 +121,7 @@
     .logo:hover { text-decoration:none; }
     .header-right { display:flex; align-items:center; gap:10px; margin-left:auto; flex-shrink:0; }
     .header-categories { max-width:1200px; margin:0 auto; padding:0 28px; height:44px; display:flex; align-items:stretch; }
-    nav[aria-label="Main navigation"] { display:flex; gap:2px; overflow-x:auto; overflow-y:hidden; flex:1; scrollbar-width:none; position:relative; }
+    nav[aria-label="Main navigation"] { display:flex; gap:2px; overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch; overscroll-behavior-x:contain; flex:1; scrollbar-width:none; position:relative; }
     nav[aria-label="Main navigation"]::-webkit-scrollbar { display:none; }
     nav[aria-label="Main navigation"]::before,
     nav[aria-label="Main navigation"]::after { content:""; position:sticky; top:0; bottom:0; width:24px; flex-shrink:0; pointer-events:none; z-index:2; opacity:0; transition:opacity var(--ease); }
@@ -325,6 +326,16 @@
       header,footer,.related-section,.source-box,.theme-toggle,.layout-toggle { display:none !important; }
     }
   </style>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('techpulse-theme');
+        if (t === 'light' || (!t && !window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
 
@@ -370,7 +381,14 @@
     </div>
   </div>
   <div class="header-categories">
-    <nav id="nav" aria-label="Main navigation"></nav>
+    <nav id="nav" aria-label="Main navigation">
+      <button data-tab="all" aria-current="page" class="active">All</button>
+      <button data-tab="Artificial Intelligence" aria-current="false">Artificial Intelligence</button>
+      <button data-tab="Cybersecurity" aria-current="false">Cybersecurity</button>
+      <button data-tab="Phones, Laptops, and Gadgets" aria-current="false">Phones, Laptops, and Gadgets</button>
+      <button data-tab="Tech Business &amp; Markets" aria-current="false">Tech Business &amp; Markets</button>
+      <button data-tab="about" aria-current="false">About</button>
+    </nav>
   </div>
 </header>
 
@@ -490,6 +508,7 @@
 
   let allArticles = [], currentTab = 'all', activeFilter = 'all';
   let categoryMap = {}, currentArticleUrl = null;
+  let dataReady = false, pendingTab = null, feedObserver = null;
 
   const $ = id => document.getElementById(id);
   const $loading = $('loading'), $error = $('error-msg'), $listView = $('list-view');
@@ -689,11 +708,22 @@
   }
   const catClass = cat => (categoryMap[cat] || { cssClass:'cat-0' }).cssClass;
 
-  function buildNav() {
+  function renderNavButtons(cats) {
+    const desired = ['all', ...cats, 'about'];
+    const existing = [...$nav.querySelectorAll('button[data-tab]')].map(b => b.dataset.tab);
+    if (desired.length === existing.length && desired.every((t, i) => t === existing[i])) return;
+    const prevScroll = $nav.scrollLeft;
     $nav.innerHTML = '';
-    appendNavBtn('All', 'all', true);
-    Object.keys(categoryMap).sort().forEach(cat => appendNavBtn(cat, cat, false));
-    appendNavBtn('About', 'about', false);
+    appendNavBtn('All', 'all', currentTab === 'all');
+    cats.forEach(cat => appendNavBtn(cat, cat, currentTab === cat));
+    appendNavBtn('About', 'about', currentTab === 'about');
+    $nav.scrollLeft = prevScroll;
+    updateNavScrollIndicators();
+  }
+  function buildNav() {
+    const cats = Object.keys(categoryMap).sort();
+    renderNavButtons(cats);
+    try { store.set('techpulse-categories', JSON.stringify(cats)); } catch (e) {}
   }
   function appendNavBtn(label, tab, active) {
     const btn = document.createElement('button');
@@ -713,12 +743,79 @@
     $nav.classList.toggle('scrolled-left',  $nav.scrollLeft > 0);
     $nav.classList.toggle('scrolled-right', $nav.scrollLeft < $nav.scrollWidth - $nav.clientWidth - 1);
   }
+  function disconnectFeedObserver() {
+    if (feedObserver) { feedObserver.disconnect(); feedObserver = null; }
+  }
+  function initNavImmediate() {
+    try {
+      const cached = JSON.parse(store.get('techpulse-categories') || 'null');
+      if (Array.isArray(cached) && cached.length && cached.every(c => typeof c === 'string' && c)) {
+        renderNavButtons(cached);
+      }
+    } catch (e) {}
 
-  $('logo').addEventListener('click', e => { e.preventDefault(); goHome(true); });
+    const pathname = window.location.pathname;
+    if (pathname === '/about') {
+      currentTab = 'about';
+      setNavActive('about');
+      if (!$prerendered.children.length) {
+        $prerendered.style.display = 'none';
+        $spaRoot.style.display = 'block';
+        $loading.style.display = 'none';
+        showAboutView();
+      }
+    } else if (pathname.startsWith('/category/')) {
+      const catSlug = pathname.replace('/category/', '').replace(/\/$/, '');
+      const match = [...$nav.querySelectorAll('button[data-tab]')].find(b => slugify(b.dataset.tab) === catSlug);
+      if (match) { currentTab = match.dataset.tab; setNavActive(currentTab); }
+      if (!$prerendered.children.length) $spaRoot.style.display = 'block';
+    } else {
+      if (pathname === '/' || pathname === '') { currentTab = 'all'; setNavActive('all'); }
+      if (!$prerendered.children.length) $spaRoot.style.display = 'block';
+    }
+
+    updateNavScrollIndicators();
+    $nav.addEventListener('scroll', updateNavScrollIndicators, { passive: true });
+    window.addEventListener('resize', updateNavScrollIndicators, { passive: true });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(updateNavScrollIndicators).catch(() => {});
+    }
+  }
+
+  $('logo').addEventListener('click', e => {
+    e.preventDefault();
+    if (!dataReady) {
+      pendingTab = 'all'; currentTab = 'all'; setNavActive('all');
+      hideAll();
+      $prerendered.style.display = 'none';
+      $spaRoot.style.display = 'block';
+      $loading.style.display = 'block';
+      scrollToTop();
+      return;
+    }
+    goHome(true);
+  });
   $nav.addEventListener('click', e => {
     const btn = e.target.closest('button[data-tab]');
     if (!btn) return;
     const tab = btn.dataset.tab;
+    if (!dataReady) {
+      pendingTab = tab; currentTab = tab; setNavActive(tab);
+      if (tab === 'about') {
+        $prerendered.style.display = 'none';
+        $spaRoot.style.display = 'block';
+        $loading.style.display = 'none';
+        showAboutView();
+        history.pushState({ view:'about' }, '', '/about');
+      } else {
+        hideAll();
+        $prerendered.style.display = 'none';
+        $spaRoot.style.display = 'block';
+        $loading.style.display = 'block';
+        scrollToTop();
+      }
+      return;
+    }
     if (tab === currentTab && $listView.style.display !== 'none') return;
     currentTab = tab; setNavActive(tab); renderTab(tab, true); scrollToTop();
   });
@@ -740,7 +837,9 @@
       const res = await fetch('/articles.json');
       if (!res.ok) throw new Error(res.status);
       allArticles = await res.json();
+      dataReady = true;
 
+      $prerendered.innerHTML = '';
       $prerendered.style.display = 'none';
       $spaRoot.style.display = 'block';
       $loading.style.display = 'none';
@@ -748,11 +847,29 @@
       buildCategorySystem(allArticles);
       buildNav();
       populateAboutStats();
-      routeByPath(window.location.pathname, history.state);
+
+      if (pendingTab !== null) {
+        const tab = pendingTab;
+        pendingTab = null;
+        if (tab === 'about') {
+          currentTab = 'about'; setNavActive('about');
+          if (!$aboutView.classList.contains('visible')) showAboutView();
+          history.replaceState({ view:'about' }, '', '/about');
+        } else {
+          const validTab = tab === 'all' || categoryMap[tab] ? tab : 'all';
+          currentTab = validTab; setNavActive(validTab);
+          renderTab(validTab, true);
+        }
+      } else if (window.location.pathname === '/about' && $aboutView.classList.contains('visible')) {
+        history.replaceState({ view:'about' }, '', '/about');
+      } else {
+        routeByPath(window.location.pathname, history.state);
+      }
 
       updateNavScrollIndicators();
-      $nav.addEventListener('scroll', updateNavScrollIndicators);
-      window.addEventListener('resize', updateNavScrollIndicators);
+      if ($searchOverlay.classList.contains('visible') && $searchInput.value.trim()) {
+        runSearch($searchInput.value.trim());
+      }
     } catch (e) {
       $spaRoot.style.display = 'block';
       $loading.style.display = 'none';
@@ -795,10 +912,15 @@
     goHome(false);
     history.replaceState({ view:'list', tab:'all' }, '', '/');
   }
-  window.addEventListener('popstate', () => { routeByPath(window.location.pathname, history.state); scrollToTop(); });
+  window.addEventListener('popstate', () => {
+    if (!dataReady) return;
+    routeByPath(window.location.pathname, history.state);
+    scrollToTop();
+  });
 
   // ── VIEWS ─────────────────────────────────────────────────────────
   function hideAll() {
+    disconnectFeedObserver();
     scrollToTop();
     [$listView, $articleView, $aboutView, $notfoundView].forEach(el => { el.style.display = 'none'; el.classList.remove('visible'); });
     currentArticleUrl = null;
@@ -907,21 +1029,59 @@
       $groups.appendChild(buildFront(arts.slice(0, 5)));
       rest = arts.slice(5);
     }
-    groupByDate(rest).forEach(grpArts => {
-      const n = grpArts.length;
-      const groupEl = document.createElement('div');
-      groupEl.className = 'date-group';
-      groupEl.innerHTML = `
-        <div class="date-label" aria-hidden="true">
-          <span class="date-label-text">${esc(formatDateLabel(grpArts[0].processed_at))}</span>
-          <span class="date-label-line"></span>
-          <span class="date-label-count">${n} ${n === 1 ? 'story' : 'stories'}</span>
-        </div>
-        <div class="grid" role="list"></div>`;
-      const grid = groupEl.querySelector('.grid');
-      grpArts.forEach(a => grid.appendChild(buildCard(a)));
-      $groups.appendChild(groupEl);
-    });
+    const dateGroups = [...groupByDate(rest).entries()];
+    let groupIdx = 0;
+    const appendNextBatch = () => {
+      if (groupIdx >= dateGroups.length) return false;
+      const frag = document.createDocumentFragment();
+      let rendered = 0;
+      while (groupIdx < dateGroups.length && rendered < 60) {
+        const grpArts = dateGroups[groupIdx++][1];
+        const n = grpArts.length;
+        const groupEl = document.createElement('div');
+        groupEl.className = 'date-group';
+        groupEl.innerHTML = `
+          <div class="date-label" aria-hidden="true">
+            <span class="date-label-text">${esc(formatDateLabel(grpArts[0].processed_at))}</span>
+            <span class="date-label-line"></span>
+            <span class="date-label-count">${n} ${n === 1 ? 'story' : 'stories'}</span>
+          </div>
+          <div class="grid" role="list"></div>`;
+        const grid = groupEl.querySelector('.grid');
+        grpArts.forEach(a => grid.appendChild(buildCard(a)));
+        frag.appendChild(groupEl);
+        rendered += n;
+      }
+      const existingSentinel = $groups.querySelector('.feed-sentinel');
+      if (existingSentinel) $groups.insertBefore(frag, existingSentinel);
+      else $groups.appendChild(frag);
+      return groupIdx < dateGroups.length;
+    };
+
+    if (!('IntersectionObserver' in window)) {
+      while (appendNextBatch()) {}
+      return;
+    }
+
+    if (appendNextBatch()) {
+      const sentinel = document.createElement('div');
+      sentinel.className = 'feed-sentinel';
+      sentinel.style.height = '1px';
+      sentinel.setAttribute('aria-hidden', 'true');
+      $groups.appendChild(sentinel);
+      feedObserver = new IntersectionObserver(entries => {
+        if (!entries.some(e => e.isIntersecting)) return;
+        let hasMore = true;
+        while (hasMore && sentinel.getBoundingClientRect().top < window.innerHeight + 800) {
+          hasMore = appendNextBatch();
+        }
+        if (!hasMore) {
+          disconnectFeedObserver();
+          sentinel.remove();
+        }
+      }, { rootMargin: '800px 0px' });
+      feedObserver.observe(sentinel);
+    }
   }
 
   // ── OPEN ARTICLE ──────────────────────────────────────────────────
@@ -1055,6 +1215,7 @@
   function runSearch(q) {
     $searchResults.innerHTML = '';
     if (!q) return;
+    if (!dataReady) { $searchResults.innerHTML = '<div class="search-empty" role="status">Loading articles…</div>'; return; }
     const matches = allArticles.filter(a => matchesFilter(a, q, activeFilter)).slice(0, 14);
     if (!matches.length) { $searchResults.innerHTML = `<div class="search-empty" role="status">No results for <strong>"${esc(q)}"</strong></div>`; return; }
     matches.forEach(article => {
@@ -1087,6 +1248,7 @@
     return safe.replace(new RegExp(`(${esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'), '<mark>$1</mark>');
   }
 
+  initNavImmediate();
   init();
 </script>
 </body>
